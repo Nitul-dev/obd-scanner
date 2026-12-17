@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>OBD Scanner</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #020617; --surface: #0f172a; --raised: #1e293b; --border: #334155;
+  --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --tab: #075985;
+  --green: #22c55e; --amber: #fbbf24; --red: #f87171;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f8fafc; --surface: #ffffff; --raised: #e2e8f0; --border: #64748b;
+  --text: #020617; --muted: #334155; --accent: #0369a1; --tab: #bae6fd;
+  --green: #166534; --amber: #92400e; --red: #b91c1c;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0 auto; max-width: 640px; background: var(--bg); color: var(--text);
+  font: 17px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%;
+  padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+}
+h1 { font-size: 24px; line-height: 1.2; margin: 0; flex: 1; }
+h2 { font-size: 19px; margin: 20px 0 8px; }
+p { margin: 8px 0; }
+button, select {
+  min-height: 48px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--raised); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation;
+}
+button:disabled, select:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.primary { background: #22c55e; border-color: #22c55e; color: #020617; }
+.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+.row { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.row > button, .row > select { flex: 1; }
+.row > #theme { flex: none; }
+.pill { display: inline-block; border: 1px solid; border-radius: 99px; padding: 2px 12px; font-weight: 600; margin: 0 6px 6px 0; }
+.muted { color: var(--muted); } .green { color: var(--green); } .amber { color: var(--amber); } .red { color: var(--red); }
+nav.row > button { flex: auto; padding-inline: 6px; }
+nav button[aria-pressed=true] { background: var(--tab); border-color: var(--accent); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 8px 0; overflow-wrap: anywhere; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.grid .card { margin: 0; }
+.value { font-size: 28px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.bar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; margin-top: 6px; }
+.bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+.dial { text-align: center; padding: 10px 8px; }
+.dial svg { display: block; width: 100%; max-width: 220px; margin: auto; }
+.dial path { fill: none; stroke-width: 13; stroke: var(--raised); }
+.dial path + path { stroke: var(--accent); }
+.dial text { fill: var(--text); text-anchor: middle; font-weight: 650; font-size: 46px; font-variant-numeric: tabular-nums; }
+.dial text + text { fill: var(--muted); font-size: 17px; font-weight: 400; }
+.code { font-size: 21px; font-weight: 700; color: var(--amber); }
+.empty { text-align: center; padding: 48px 12px; }
+pre { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; -webkit-user-select: text; user-select: text; }
+summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 18px; max-width: min(420px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgb(0 0 0 / .65); }
+dialog h2 { margin-top: 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row"><h1>OBD Scanner</h1><button id="theme" type="button">Sunlight mode</button></div>
+  <div role="status"><span id="state" class="pill"></span><span id="sim" class="pill amber" hidden>SIMULATOR - not a real vehicle</span>
+    <p id="status"></p></div>
+  <div id="offline">
+    <div class="row"><button id="connect" class="primary" type="button">Connect</button><button id="simulate" type="button">Simulator</button></div>
+    <div class="row"><label for="protocol">Protocol</label><select id="protocol"></select></div>
+  </div>
+  <div class="row"><button id="disconnect" type="button" hidden>Disconnect</button></div>
+  <nav class="row" aria-label="Views">
+    <button type="button" data-tab="live">Live data</button>
+    <button type="button" data-tab="codes">Fault codes</button>
+    <button type="button" data-tab="log">Log</button>
+  </nav>
+</header>
+<main>
+  <section id="live"></section>
+  <section id="codes">
+    <div class="row"><button id="read" class="primary" type="button">Read codes</button><button id="clear" type="button">Clear codes...</button></div>
+    <div role="status"><p id="busy" class="muted" hidden>Waiting for the vehicle. This can take up to a minute.</p>
+      <div id="notice" class="card" hidden></div></div>
+    <div id="report"></div>
+    <details id="saved"><summary>Saved codes</summary><div></div></details>
+  </section>
+  <section id="log">
+    <div class="row"><button id="copy" type="button">Copy log</button></div>
+    <p class="muted">The newest 200 lines, latest first. Copy log has everything, in order.</p>
+    <pre id="lines"></pre>
+  </section>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Clear fault codes?</h2>
+  <p>Turn the ignition on and keep the engine off. This clears all standard fault codes and resets the vehicle's self-test results. A copy of the codes is saved on this phone first.</p>
+  <div class="row"><button id="cancel" type="button">Cancel</button><button id="clear-now" class="danger" type="button">Clear codes</button></div>
+</dialog>
+
+<script id="core">
+// Vehicle logic, with no access to the page. Follows src/obd.rs, src/elm.rs and src/worker.rs; change them together.
+const core = (() => {
+  const MESSAGES = {
+    NoData: "The vehicle didn't answer this request.",
+    UnknownCommand: "The adapter didn't understand the command. It may be a poor-quality clone.",
+    CanError: "Communication error. Check the cable and that the protocol is set to Auto.",
+    UnableToConnect: "The vehicle didn't answer. Check that the ignition is on, the kill switch is set to run, and the cable is fully plugged in.",
+    Stopped: "The adapter stopped before finishing. Try again.",
+    BufferFull: "The adapter couldn't keep up with the vehicle. Try again.",
+    Timeout: "No answer in time. Check the cable and the ignition, then try again.",
+    BadReply: "The reply was incomplete or unreadable. Try again.",
+    NotCan: "This vehicle uses an older network that this app doesn't support (CAN only).",
+    NotAnAdapter: "This doesn't look like an OBD adapter. Check that you picked the right device and that it is plugged into the vehicle.",
+    Link: "The Bluetooth connection to the adapter was lost.",
+  };
+  const hex = (n, width = 2) => n.toString(16).toUpperCase().padStart(width, "0");
+
+  class ObdError extends Error {
+    constructor(kind, code) {
+      super(kind !== "Refused" ? MESSAGES[kind]
+        : code === 0x22 ? "The vehicle refused: conditions not right. Turn the ignition on and keep the engine off."
+        : `The vehicle refused the request (reason ${hex(code)}).`);
+      this.kind = kind;
+      this.code = code;
+    }
+  }
+
+  // ---- decoding
+
+  const ADAPTER_ERRORS = { "NO DATA": "NoData", "?": "UnknownCommand", "CAN ERROR": "CanError", STOPPED: "Stopped",
+    "BUFFER FULL": "BufferFull", "UNABLE TO CONNECT": "UnableToConnect" };
+
+  /** 11-bit IDs print as 3 digits and 29-bit as 8, so an odd length means 11-bit. */
+  function parseFrame(line) {
+    const idLength = line.length % 2 ? 3 : 8;
+    if (!/^[0-9A-F]+$/i.test(line) || line.length < idLength) {
+      throw new ObdError(ADAPTER_ERRORS[line] ?? (line.startsWith("BUS INIT") ? "UnableToConnect" : "BadReply"));
+    }
+    const data = (line.slice(idLength).match(/../g) ?? []).map((b) => parseInt(b, 16));
+    return { ecu: parseInt(line.slice(0, idLength), 16), data };
+  }
+
+  /** Joins one control unit's frames into whole messages. `null` marks an unreadable one. */
+  function joinFrames(frames) {
+    const messages = [];
+    let partial = null;
+    for (const data of frames) {
+      const type = data.length ? data[0] >> 4 : -1;
+      const low = data[0] & 15;
+      if (type === 3) continue; // flow control, carries no data
+      if (type === 2) {
+        if (partial?.next !== low) { messages.push(null); partial = null; continue; }
+        partial.data.push(...data.slice(1));
+        partial.next = (partial.next + 1) % 16;
+        if (partial.data.length >= partial.length) { messages.push(partial.data.slice(0, partial.length)); partial = null; }
+        continue;
+      }
+      if (partial) { messages.push(null); partial = null; }
+      if (type === 0 && low > 0 && data.length > low) messages.push(data.slice(1, 1 + low));
+      else if (type === 1 && data.length === 8 && (low > 0 || data[1] >= 8)) partial = { length: (low << 8) | data[1], data: data.slice(2), next: 1 };
+      else messages.push(null);
+    }
+    if (partial) messages.push(null);
+    return messages;
+  }
+
+  /** Parses an adapter answer into one `{ecu, payload}` or `{ecu, error}` per control unit. */
+  function parseReplies(text, request) {
+    const units = new Map();
+    for (const raw of text.split(/[\r\n]/)) {
+      const line = raw.trim().replace(/^SEARCHING\.\.\./, "").trim();
+      if (!line) continue;
+      const { ecu, data } = parseFrame(line);
+      if (!units.has(ecu)) units.set(ecu, []);
+      units.get(ecu).push(data);
+    }
+    const replies = [];
+    for (const [ecu, frames] of units) {
+      let payload, refused, waiting = false, bad = false;
+      for (const m of joinFrames(frames)) {
+        if (!m) bad = true;
+        else if (m[0] === 0x7f) {
+          if (m[1] !== request[0] || m.length < 3) continue;
+          if (m[2] === 0x78) waiting = true; else refused = new ObdError("Refused", m[2]);
+        } else if (m[0] === request[0] + 0x40 && (request[0] !== 1 || m[1] === request[1])) payload = m;
+      }
+      if (bad) replies.push({ ecu, error: new ObdError("BadReply") });
+      else if (payload) replies.push({ ecu, payload });
+      else if (refused) replies.push({ ecu, error: refused });
+      else if (waiting) replies.push({ ecu, error: new ObdError("Timeout") });
+    }
+    if (!replies.length) throw new ObdError("NoData");
+    return replies;
+  }
+
+  /** Decodes a mode 03, 07 or 0A reply. On CAN the second byte is the number of codes. */
+  function decodeCodes(payload) {
+    const end = 2 + payload[1] * 2;
+    // Bytes beyond the count must be padding; anything else means a misread, not "no faults".
+    if (!(payload.length >= end) || payload.slice(end).some((b) => b)) throw new ObdError("BadReply");
+    const codes = [];
+    for (let i = 2; i < end; i += 2) codes.push("PCBU"[payload[i] >> 6] + hex(((payload[i] & 0x3f) << 8) | payload[i + 1], 4));
+    return codes;
+  }
+
+  function supportedPids(payload) {
+    if (payload.length < 6) return [];
+    const pids = [];
+    for (let i = 0; i < 32; i++) if (payload[2 + (i >> 3)] & (0x80 >> (i & 7))) pids.push(payload[1] + i + 1);
+    return pids;
+  }
+
+  /** Readings the app can show, in display order. `max` is the end of a dial, not a safe limit. */
+  const PIDS = [
+    { id: 0x0c, name: "Engine speed", unit: "RPM", max: 8000 },
+    { id: 0x0d, name: "Speed", unit: "km/h", max: 200 },
+    { id: 0x05, name: "Coolant temp", unit: "°C" },
+    { id: 0x5c, name: "Oil temp", unit: "°C" },
+    { id: 0x42, name: "Battery", unit: "V", decimals: 1 },
+    { id: 0x11, name: "Throttle", unit: "%", bar: true },
+    { id: 0x04, name: "Engine load", unit: "%", bar: true },
+    { id: 0x0f, name: "Intake air temp", unit: "°C" },
+    { id: 0x0b, name: "Manifold pressure", unit: "kPa" },
+    { id: 0x0e, name: "Ignition timing", unit: "°" },
+    { id: 0x2f, name: "Fuel level", unit: "%", bar: true },
+    { id: 0x06, name: "Short fuel trim 1", unit: "%", decimals: 1 },
+    { id: 0x07, name: "Long fuel trim 1", unit: "%", decimals: 1 },
+    { id: 0x08, name: "Short fuel trim 2", unit: "%", decimals: 1 },
+    { id: 0x09, name: "Long fuel trim 2", unit: "%", decimals: 1 },
+  ];
+
+  /** Decodes the data bytes that follow `41 <id>` (SAE J1979 formulas). */
+  function decodePid(id, [a, b]) {
+    const value = { 0x04: a * 100 / 255, 0x11: a * 100 / 255, 0x2f: a * 100 / 255, 0x05: a - 40, 0x0f: a - 40, 0x5c: a - 40,
+      0x06: a * 100 / 128 - 100, 0x07: a * 100 / 128 - 100, 0x08: a * 100 / 128 - 100, 0x09: a * 100 / 128 - 100,
+      0x0b: a, 0x0d: a, 0x0c: (a * 256 + b) / 4, 0x0e: a / 2 - 64, 0x42: (a * 256 + b) / 1000 }[id];
+    return Number.isFinite(value) ? value : null;
+  }
+
+  /** Short meanings of common generic codes. Unlisted codes are shown without a guess. */
+  const DESCRIPTIONS = {
+    P0030: "Oxygen sensor heater control circuit (bank 1, sensor 1)",
+    P0031: "Oxygen sensor heater circuit low (bank 1, sensor 1)",
+    P0032: "Oxygen sensor heater circuit high (bank 1, sensor 1)",
+    P0106: "Manifold pressure sensor range or performance",
+    P0107: "Manifold pressure sensor circuit low",
+    P0108: "Manifold pressure sensor circuit high",
+    P0112: "Intake air temperature sensor circuit low",
+    P0113: "Intake air temperature sensor circuit high",
+    P0117: "Coolant temperature sensor circuit low",
+    P0118: "Coolant temperature sensor circuit high",
+    P0121: "Throttle position sensor range or performance",
+    P0122: "Throttle position sensor circuit low",
+    P0123: "Throttle position sensor circuit high",
+    P0130: "Oxygen sensor circuit (bank 1, sensor 1)",
+    P0131: "Oxygen sensor circuit low voltage (bank 1, sensor 1)",
+    P0132: "Oxygen sensor circuit high voltage (bank 1, sensor 1)",
+    P0133: "Oxygen sensor slow response (bank 1, sensor 1)",
+    P0134: "Oxygen sensor no activity (bank 1, sensor 1)",
+    P0171: "Fuel mixture too lean (bank 1)",
+    P0172: "Fuel mixture too rich (bank 1)",
+    P0201: "Injector circuit, cylinder 1",
+    P0230: "Fuel pump primary circuit",
+    P0300: "Random or multiple cylinder misfire",
+    P0301: "Misfire, cylinder 1",
+    P0302: "Misfire, cylinder 2",
+    P0303: "Misfire, cylinder 3",
+    P0304: "Misfire, cylinder 4",
+    P0335: "Crankshaft position sensor circuit",
+    P0336: "Crankshaft position sensor range or performance",
+    P0340: "Camshaft position sensor circuit",
+    P0351: "Ignition coil A circuit",
+    P0420: "Catalytic converter efficiency low (bank 1)",
+    P0443: "Evaporative emission purge valve circuit",
+    P0500: "Vehicle speed sensor",
+    P0505: "Idle control system",
+    P0562: "System voltage low",
+    P0563: "System voltage high",
+    P0601: "Control module memory checksum error",
+    U0100: "Lost communication with the engine control module",
+    U0121: "Lost communication with the ABS control module",
+  };
+
+  // ---- adapter session
+
+  const PROTOCOLS = { 0: "Auto", 6: "CAN 11-bit, 500k", 7: "CAN 29-bit, 500k", 8: "CAN 11-bit, 250k", 9: "CAN 29-bit, 250k" };
+
+  /** Runs an ELM327 adapter. A transport has `async exchange(command, timeoutMs)`. */
+  class Elm {
+    constructor(transport, log) { this.transport = transport; this.log = log; }
+
+    async send(cmd, ms) {
+      this.log(`> ${cmd}`);
+      try {
+        const text = await this.transport.exchange(cmd, ms);
+        for (const line of text.split(/[\r\n]/)) if (line.trim()) this.log(`< ${line}`);
+        return text;
+      } catch (e) {
+        this.log(`< (${e.message})`);
+        if (e.kind === "Timeout") await this.resync();
+        throw e;
+      }
+    }
+
+    /** Interrupts the adapter until it answers for itself, so a late reply can't answer the next request.
+        Not a bare CR: that repeats the last command, which could be a clear. */
+    async resync() {
+      for (let i = 0; i < 3; i++) {
+        this.log("> ATI (recovering)");
+        try {
+          if ((await this.transport.exchange("ATI", 1000)).includes("ELM327")) return;
+        } catch (e) {
+          if (e.kind !== "Timeout") throw e;
+        }
+      }
+    }
+
+    async reset() {
+      let text = "";
+      try { text = await this.send("ATZ", 4000); } catch (e) { if (e.kind !== "Timeout") throw e; }
+      if (!text.includes("ELM327")) throw new ObdError("NotAnAdapter");
+    }
+
+    /** `protocol` is a key of PROTOCOLS. */
+    async setup(protocol) {
+      // Echo off, linefeeds off, spaces off, headers on, protocol.
+      for (const cmd of ["ATE0", "ATL0", "ATS0", "ATH1", `ATSP${protocol}`]) {
+        if (!(await this.send(cmd, 5000)).includes("OK")) throw new ObdError("UnknownCommand");
+      }
+      // The first request makes the adapter search for the protocol, which can take several seconds.
+      const first = await this.send("0100", 15000);
+      let replies, unreadable;
+      try { replies = parseReplies(first, [1, 0]); } catch (e) {
+        if (e.kind === "NoData") throw new ObdError("UnableToConnect");
+        if (e.kind !== "BadReply") throw e;
+        unreadable = e;
+      }
+      // Check the protocol before trusting the reply: older networks use a different layout.
+      const number = (await this.send("ATDPN", 5000)).trim().replace(/^A(?=.)/, "");
+      if (number === "0") throw new ObdError("UnableToConnect"); // the search found nothing
+      if (!/^[6-9]$/.test(number)) throw new ObdError("NotCan");
+      if (unreadable) throw unreadable;
+      if (replies.every((r) => r.error)) throw replies[0].error;
+
+      const ecus = replies.map((r) => r.ecu);
+      const pids = new Map(); // PID -> the first control unit that reported it
+      for (let next = 0x20; next <= 0xe0; next += 0x20) {
+        let more = false;
+        for (const { ecu, payload } of replies) {
+          for (const pid of payload ? supportedPids(payload) : []) {
+            if (pid === next) more = true; else if (!pids.has(pid)) pids.set(pid, ecu);
+          }
+        }
+        if (!more) break;
+        try { replies = await this.request([1, next]); } catch (e) { if (e.kind === "Link") throw e; break; }
+      }
+      return { protocol: PROTOCOLS[number], pids, ecus };
+    }
+
+    /** A unit may ask for more time (7F xx 78) when reading or clearing codes, 5 s at a time. Live data never should. */
+    async request(bytes) {
+      return parseReplies(await this.send(bytes.map((b) => hex(b)).join(""), bytes[0] === 1 ? 5000 : 30000), bytes);
+    }
+
+    /** The voltage measured by the adapter itself. */
+    async adapterVoltage() {
+      const value = parseFloat(await this.send("ATRV", 5000));
+      if (!Number.isFinite(value)) throw new ObdError("BadReply");
+      return value;
+    }
+  }
+
+  /** Collects text until the adapter's `>` prompt. */
+  class LineBuffer {
+    text = "";
+    add(chunk) {
+      this.text += chunk.replaceAll("\0", "");
+      const end = this.text.indexOf(">");
+      if (end < 0) return null;
+      const reply = this.text.slice(0, end);
+      this.text = "";
+      return reply;
+    }
+  }
+
+  class BleTransport {
+    static async open(device) {
+      const t = new BleTransport();
+      t.device = device;
+      device.addEventListener("gattserverdisconnected", () => t.lost());
+      const server = await device.gatt.connect();
+      let all;
+      try { all = await (await server.getPrimaryService(0xfff0)).getCharacteristics(); } catch (e) {
+        throw e.name === "NotFoundError" ? new ObdError("NotAnAdapter") : e; // earbuds, a watch, the car's own radio
+      }
+      // Chosen by ability, because published sources disagree on which channel is which.
+      const notify = all.find((c) => c.properties.notify || c.properties.indicate);
+      const writable = all.filter((c) => c.properties.write || c.properties.writeWithoutResponse);
+      t.write = writable.find((c) => c !== notify) ?? writable[0];
+      if (!notify || !t.write) throw new ObdError("NotAnAdapter");
+      const decoder = new TextDecoder();
+      notify.addEventListener("characteristicvaluechanged", (e) => {
+        const reply = t.buffer.add(decoder.decode(e.target.value));
+        if (reply !== null) t.pending?.resolve(reply);
+      });
+      await notify.startNotifications();
+      return t;
+    }
+
+    buffer = new LineBuffer();
+    closed = false;
+
+    lost() {
+      this.closed = true;
+      this.pending?.reject(new ObdError("Link"));
+    }
+
+    close() {
+      this.lost();
+      if (this.device.gatt.connected) this.device.gatt.disconnect();
+    }
+
+    async exchange(cmd, ms) {
+      if (this.closed) throw new ObdError("Link");
+      this.buffer = new LineBuffer();
+      let timer;
+      const reply = new Promise((resolve, reject) => {
+        this.pending = { resolve, reject };
+        timer = setTimeout(() => reject(new ObdError("Timeout")), ms);
+      });
+      try {
+        // Both are awaited together, so a drop or timeout also ends a write that never finishes.
+        return await Promise.race([reply, this.writeAll(`${cmd}\r`).then(() => reply)]);
+      } finally {
+        clearTimeout(timer);
+        this.pending = null;
+      }
+    }
+
+    async writeAll(text) {
+      const data = new TextEncoder().encode(text);
+      const c = this.write;
+      for (let i = 0; i < data.length; i += 20) { // 20 bytes always fits, whatever size was negotiated
+        const piece = data.slice(i, i + 20);
+        try {
+          if (c.properties.write && c.writeValueWithResponse) await c.writeValueWithResponse(piece);
+          else if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(piece);
+          else await c.writeValue(piece); // older browsers
+        } catch { throw new ObdError("Link"); }
+      }
+    }
+  }
+
+  /** A pretend adapter and vehicle that speaks ELM327 text, so it uses the same parsing as real hardware. */
+  class Simulator {
+    cleared = false;
+    protocol = "0";
+    started = Date.now();
+    close() {}
+    async exchange(cmd) {
+      await new Promise((r) => setTimeout(r, 20)); // about as slow as a real adapter
+      if (cmd.startsWith("ATSP")) { this.protocol = cmd[4]; return "OK\r"; }
+      if (cmd === "ATZ") return "\rELM327 v1.5\r";
+      if (cmd === "ATRV") return "14.1V\r";
+      if (cmd === "ATDPN") return this.protocol === "0" ? "A6\r" : "6\r";
+      if (cmd.startsWith("AT")) return "OK\r";
+      if (!"06".includes(this.protocol)) return "SEARCHING...\rUNABLE TO CONNECT\r";
+      if (cmd === "04") this.cleared = true;
+      const rpm = Math.trunc((1050 + 25 * Math.sin((Date.now() - this.started) / 1000)) * 4);
+      return {
+        "0100": "SEARCHING...\r7E806410018188001AA\r7E906410000080000AA\r",
+        "0120": "7E806412000020001AA\r",
+        "0140": "7E806414040000010AA\r",
+        "010D": "7E803410D00AAAAAAAA\r7E903410D00AAAAAAAA\r",
+        "0105": "7E803410584AAAAAAAA\r",
+        "0104": "7E80341043CAAAAAAAA\r",
+        "0111": "7E803411126AAAAAAAA\r",
+        "012F": "7E803412FA6AAAAAAAA\r",
+        "0142": "7E80441423714AAAAAA\r",
+        "015C": "7E803415C82AAAAAAAA\r",
+        "010C": `7E804410C${hex(rpm, 4)}AAAAAA\r`,
+        "03": this.cleared ? "7E8024300AAAAAAAAAA\r7E9024300AAAAAAAAAA\r"
+          : "7E81008430301130171\r7E9024300AAAAAAAAAA\r7E82104200000000000\r",
+        "07": this.cleared ? "7E8024700AAAAAAAAAA\r" : "7E80447010300AAAAAA\r",
+        "04": "7E80144AAAAAAAAAAAA\r7E90144AAAAAAAAAAAA\r",
+      }[cmd] ?? "NO DATA\r";
+    }
+  }
+
+  // ---- live data and codes
+
+  /** Requests the next live reading: `{id, value}` or null. Throws when the adapter or the vehicle is gone. */
+  async function poll(s) {
+    const wanted = PIDS.filter((p) => s.info.pids.has(p.id)).map((p) => p.id);
+    if (!wanted.length) wanted.push(0); // nothing to show, but still notice when the vehicle goes away
+    const steps = wanted.length + (wanted.includes(0x42) ? 0 : 1);
+    const id = wanted[s.next++ % steps];
+    let result = null;
+    try {
+      if (id === undefined) result = { id: 0x42, value: await s.elm.adapterVoltage() };
+      else {
+        const ecu = id ? s.info.pids.get(id) : s.info.ecus[0];
+        const reply = (await s.elm.request([1, id])).find((r) => r.ecu === ecu);
+        if (!reply?.payload) throw reply?.error ?? new ObdError("NoData");
+        s.failures = 0;
+        const value = decodePid(id, reply.payload.slice(2));
+        if (value !== null) result = { id, value };
+      }
+      s.timeouts = 0;
+    } catch (e) {
+      if (e.kind === "Link" || !e.kind) throw e;
+      if (id !== undefined) s.failures++;
+      s.timeouts = e.kind === "Timeout" ? s.timeouts + 1 : 0;
+      // A working adapter always answers, even when the vehicle doesn't.
+      if (s.timeouts >= 2) throw new Error("The adapter stopped responding. Unplug it and try again.");
+      // A full round without one answer: the vehicle is off, unplugged, or not the one we connected to.
+      if (s.failures >= Math.max(wanted.length, 5)) {
+        throw new Error("The vehicle stopped answering. Check the ignition and the cable, then connect again.");
+      }
+    }
+    return result;
+  }
+
+  /** The unit says it doesn't have this service, so it has no such codes to lose. */
+  const unsupported = (e) => e.kind === "Refused" && (e.code === 0x11 || e.code === 0x12);
+
+  async function readCategory(elm, mode, ecus) {
+    let replies;
+    try { replies = await elm.request([mode]); } catch (error) {
+      if (error.kind === "Link" || !error.kind) throw error;
+      return error.kind === "NoData" ? { state: "notSupported" } : { state: "failed", error };
+    }
+    let units = replies.map(({ ecu, payload, error }) => {
+      if (error) return { ecu, error };
+      try { return { ecu, codes: decodeCodes(payload) }; } catch (e) { return { ecu, error: e }; }
+    });
+    if (mode === 3) {
+      for (const ecu of ecus) if (!units.some((u) => u.ecu === ecu)) units.push({ ecu, error: new ObdError("NoData") });
+    } else units = units.filter((u) => !(u.error && unsupported(u.error)));
+    return units.length ? { state: "answered", units } : { state: "notSupported" };
+  }
+
+  /** `ecus` answered at connect; one that stays silent about stored codes is reported, not hidden. */
+  async function readCodes(elm, ecus) {
+    return { stored: await readCategory(elm, 3, ecus), pending: await readCategory(elm, 7, ecus), permanent: await readCategory(elm, 10, ecus) };
+  }
+
+  /** True only when everything a clear would erase has been read, so it can be saved first. */
+  function canClear({ stored, pending }) {
+    const complete = (c) => c.units.every((u) => u.codes || unsupported(u.error));
+    return stored.state === "answered" && stored.units.some((u) => u.codes) && complete(stored)
+      && (pending.state === "notSupported" || (pending.state === "answered" && complete(pending)));
+  }
+
+  /** Rows of a report, used both on screen and in the saved copy, so they can't disagree. */
+  function categoryLines(c) {
+    if (c.state === "notSupported") return [{ kind: "notSupported", text: "Not supported by this vehicle, or it didn't answer" }];
+    if (c.state === "failed") return [{ kind: "problem", text: `Couldn't read: ${c.error.message}` }];
+    return c.units.flatMap(({ ecu, codes, error }) => {
+      const unit = `Control unit ${hex(ecu, 3)}`;
+      if (error) return [{ kind: "problem", unit, text: `couldn't read: ${error.message}` }];
+      if (!codes.length) return [{ kind: "noCodes", unit, text: "no codes" }];
+      return codes.map((code) => ({ kind: "code", unit, code, text: DESCRIPTIONS[code] ?? "no description available" }));
+    });
+  }
+
+  const sections = (r) => [["Stored", r.stored], ["Pending", r.pending], ["Permanent", r.permanent]];
+
+  function reportText(report, source) {
+    return sections(report).reduce((text, [title, category]) => `${text}\n\n${title}\n${categoryLines(category)
+      .map((l) => `  ${l.unit ? `${l.unit}: ` : ""}${l.code ? `${l.code} - ` : ""}${l.text}`).join("\n")}`, `Source: ${source}`);
+  }
+
+  const STORE_KEY = "obd-saved-codes";
+  /** Newest first. Throws if what is stored can't be read. */
+  function savedReports(store) {
+    const saved = JSON.parse(store.getItem(STORE_KEY) ?? "[]");
+    if (!Array.isArray(saved)) throw new Error("the saved codes are unreadable");
+    return saved;
+  }
+
+  /** Saves the report, checks it was really stored, and only then clears the codes and reads them again. */
+  async function clearCodes(elm, ecus, report, source, store) {
+    try {
+      const saved = JSON.stringify([{ when: new Date().toLocaleString(), text: reportText(report, source) }, ...savedReports(store)]);
+      store.setItem(STORE_KEY, saved);
+      if (store.getItem(STORE_KEY) !== saved) throw new Error("the phone didn't keep the copy");
+    } catch (e) {
+      throw new Error(`Nothing was cleared, because the codes couldn't be saved on this phone: ${e.message}`);
+    }
+    const copy = "Your old codes are under Saved codes.";
+    let replies;
+    try { replies = await elm.request([4]); } catch (e) {
+      throw new Error(`The vehicle didn't confirm, so the codes may or may not be cleared. ${e.message} Read them again to check. ${copy}`);
+    }
+    const problems = [
+      ...replies.filter((r) => r.error),
+      ...ecus.filter((ecu) => !replies.some((r) => r.ecu === ecu)).map((ecu) => ({ ecu, error: new ObdError("NoData") })),
+    ].map(({ ecu, error }) => `Control unit ${hex(ecu, 3)} didn't confirm the clear: ${error.message}`);
+    if (problems.length) throw new Error(`${problems.join(" ")} Read the codes again to check. ${copy}`);
+    try { return await readCodes(elm, ecus); } catch (e) {
+      throw new Error(`The vehicle confirmed the clear, but the codes couldn't be read again. ${e.message} ${copy}`);
+    }
+  }
+
+  return { ObdError, parseReplies, decodeCodes, supportedPids, decodePid, PIDS, PROTOCOLS, Elm, LineBuffer, BleTransport,
+    Simulator, poll, readCodes, canClear, categoryLines, sections, savedReports, clearCodes };
+})();
+</script>
+<script>
+// The page: Bluetooth picking, screens and saved codes.
+const $ = (id) => document.getElementById(id);
+/** Builds an element. Text always goes in as text, never as HTML. */
+const h = (tag, className = "", ...children) => {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.append(...children);
+  return el;
+};
+const STALE_MS = 5000;
+const LOG_LIMIT = 50000;
+
+let session = null; // the current connection; anything belonging to an older one is ignored
+let link = "off"; // off, connecting or on
+let status = "";
+let tab = "live";
+let report = null;
+let notice = "";
+let busy = false;
+let awake = null;
+const readings = new Map(); // PID -> { value, at }
+const log = [];
+
+function addLog(line) {
+  log.push(line);
+  if (log.length > LOG_LIMIT) log.splice(0, LOG_LIMIT / 10);
+}
+
+async function pickDevice() {
+  if (!navigator.bluetooth) {
+    throw new Error("This browser can't use Bluetooth. On an iPhone, install the free Bluefy app and open this page in it.");
+  }
+  // Lists every nearby device, because adapters advertise under different names.
+  return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [0xfff0] });
+}
+
+async function start(simulated) {
+  const me = { next: 0, failures: 0, timeouts: 0, simulated, action: null };
+  session = me;
+  link = "connecting";
+  status = simulated ? "Connecting..." : "Choose your adapter in the list.";
+  notice = "";
+  render();
+  let problem = "";
+  try {
+    if (simulated) me.transport = new core.Simulator();
+    else {
+      me.device = await pickDevice();
+      if (session !== me) return;
+      status = "Connecting. This can take up to 30 seconds...";
+      render();
+      me.transport = await core.BleTransport.open(me.device);
+    }
+    if (session !== me) return;
+    me.elm = new core.Elm(me.transport, addLog);
+    await me.elm.reset();
+    me.info = await me.elm.setup($("protocol").value);
+    if (session !== me) return;
+    me.source = simulated ? "SIMULATOR - not a real vehicle" : `Vehicle through ${me.device.name || "Bluetooth adapter"}`;
+    link = "on";
+    status = me.info.protocol;
+    buildLive(me.info);
+    keepAwake();
+    render();
+    while (session === me) {
+      const action = me.action;
+      me.action = null;
+      if (action) {
+        await action(me);
+        if (session === me) { busy = false; render(); }
+        continue;
+      }
+      const reading = await core.poll(me);
+      if (reading && session === me) readings.set(reading.id, { value: reading.value, at: Date.now() });
+    }
+  } catch (e) {
+    // Closing the device list without choosing is not a problem to report.
+    if (e.name !== "NotFoundError" || me.device) problem = e.message || String(e);
+    addLog(`(${problem || "no adapter chosen"})`);
+  } finally {
+    closeSession(me);
+    if (session === me) disconnected(problem);
+  }
+}
+
+function closeSession(s) {
+  if (s.transport) s.transport.close();
+  else s.device?.gatt.disconnect(); // also ends a connection attempt that hangs
+}
+
+function disconnected(problem) {
+  session = null;
+  link = "off";
+  status = problem;
+  report = null;
+  busy = false;
+  readings.clear();
+  $("confirm").close();
+  awake?.release().catch(() => {});
+  awake = null;
+  render(); // a notice about a clear stays, because it says where the saved copy is
+}
+
+/** Asks the phone not to lock while connected, since locking drops Bluetooth. Not every browser can. */
+async function keepAwake() {
+  try { awake = await navigator.wakeLock.request("screen"); } catch { awake = null; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && link === "on") keepAwake(); });
+
+function act(action) {
+  if (!session || busy) return;
+  busy = true;
+  session.action = action;
+  render();
+}
+
+const readAction = async (s) => {
+  const result = await core.readCodes(s.elm, s.info.ecus);
+  if (session === s) { report = result; notice = ""; }
+};
+
+const clearAction = async (s) => {
+  const old = report;
+  report = null; // each clear needs its own fresh read
+  if (!old || !core.canClear(old)) { notice = "Read the codes again before clearing them."; return; }
+  try {
+    const after = await core.clearCodes(s.elm, s.info.ecus, old, s.source, localStorage);
+    if (session === s) report = after;
+    notice = "The vehicle accepted the clear request. What remains is shown below. Your old codes are under Saved codes.";
+  } catch (e) { notice = e.message; }
+};
+
+// ---- screens
+
+const SVG = "http://www.w3.org/2000/svg";
+function svg(tag, attributes, text = "") {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+  el.textContent = text;
+  return el;
+}
+
+let updaters = [];
+/** Builds one card per supported reading. Battery is always there, because the adapter can measure it. */
+function buildLive(info) {
+  const ARC = { d: "M 27.25 142 A 84 84 0 1 1 172.75 142", pathLength: 100 };
+  const grid = h("div", "grid");
+  updaters = core.PIDS.filter((p) => p.id === 0x42 || info.pids.has(p.id)).map((p) => {
+    const format = (v) => (v === null ? "--" : v.toFixed(p.decimals ?? 0));
+    if (p.max) {
+      const arc = svg("path", ARC);
+      const number = svg("text", { x: 100, y: 112 });
+      const picture = svg("svg", { viewBox: "0 0 200 160", role: "img" });
+      picture.append(svg("path", ARC), arc, number, svg("text", { x: 100, y: 138 }, p.unit));
+      grid.append(h("div", "card dial", picture, h("strong", "", p.name)));
+      return (v) => {
+        // The arc stops at the end of the scale, but the number is always the real reading.
+        arc.setAttribute("stroke-dasharray", `${Math.min(Math.max((v ?? 0) / p.max, 0), 1) * 100} 200`);
+        number.textContent = format(v);
+        picture.setAttribute("aria-label", `${p.name} ${format(v)} ${p.unit}`);
+      };
+    }
+    const value = h("div", "value");
+    const card = h("div", "card", h("div", "muted", p.name), value);
+    const fill = h("i");
+    if (p.bar) card.append(h("div", "bar", fill));
+    grid.append(card);
+    return (v) => {
+      value.textContent = `${format(v)} ${p.unit}`;
+      fill.style.width = `${Math.min(Math.max(v ?? 0, 0), 100)}%`;
+    };
+  });
+  updaters.ids = core.PIDS.filter((p) => p.id === 0x42 || info.pids.has(p.id)).map((p) => p.id);
+  $("live").replaceChildren(grid);
+}
+
+function tick() {
+  if (link === "on" && tab === "live") {
+    updaters.forEach((update, i) => {
+      const r = readings.get(updaters.ids[i]);
+      update(r && Date.now() - r.at <= STALE_MS ? r.value : null);
+    });
+  }
+  // Left alone while text is selected, so it can be copied by hand.
+  if (tab === "log" && getSelection().isCollapsed) $("lines").textContent = log.slice(-200).reverse().join("\n");
+}
+setInterval(tick, 250);
+
+const empty = (title, hint) => h("div", "empty", h("h2", "", title), h("p", "muted", hint));
+
+function lineCard(l) {
+  const card = h("div", "card");
+  if (l.kind === "code") card.append(h("div", "code", l.code), h("div", "", l.text), h("div", "muted", l.unit));
+  else if (l.kind === "noCodes") card.append(h("strong", "green", "No codes"), h("div", "muted", l.unit));
+  else if (l.kind === "notSupported") card.append(h("div", "muted", l.text));
+  else card.append(h("strong", "", l.unit ?? "Problem"), h("div", "red", l.text));
+  return card;
+}
+
+function renderReport() {
+  if (!report) return [link === "on" ? empty("Codes not read yet", "Press Read codes to check the vehicle.") : empty("Not connected", "Connect to read fault codes.")];
+  const parts = core.canClear(report) ? []
+    : [h("p", "amber", "Clearing is off because some codes couldn't be read, so they couldn't be saved first.")];
+  for (const [title, category] of core.sections(report)) parts.push(h("h2", "", title), ...core.categoryLines(category).map(lineCard));
+  return parts;
+}
+
+function renderSaved() {
+  let saved = [];
+  try { saved = core.savedReports(localStorage); } catch (e) { return [h("p", "red", `Couldn't open the saved codes: ${e.message}`)]; }
+  if (!saved.length) return [h("p", "muted", "Codes are saved here each time you clear them. Copy any you want to keep, because the browser can delete them.")];
+  return saved.map(({ when, text }) => {
+    const copy = h("button", "", "Copy");
+    copy.type = "button";
+    copy.onclick = () => copyText(copy, `${when}\n${text}`);
+    return h("div", "card", h("strong", "", when), h("pre", "", text), copy);
+  });
+}
+
+function render() {
+  const [label, color] = { off: ["Not connected", "muted"], connecting: ["Connecting", "amber"], on: ["Connected", "green"] }[link];
+  $("state").textContent = label;
+  $("state").className = `pill ${color}`;
+  $("sim").hidden = !session?.simulated;
+  $("status").textContent = status;
+  $("status").className = link === "off" ? "red" : "muted";
+  $("status").hidden = !status;
+  $("offline").hidden = link !== "off";
+  $("disconnect").hidden = link === "off";
+  $("disconnect").textContent = link === "connecting" ? "Cancel" : "Disconnect";
+  for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-pressed", b.dataset.tab === tab);
+  for (const id of ["live", "codes", "log"]) $(id).hidden = id !== tab;
+  if (link !== "on") $("live").replaceChildren(empty("No live data yet", "Press Connect, or try the simulator."));
+  $("read").disabled = link !== "on" || busy;
+  $("clear").disabled = link !== "on" || busy || !report || !core.canClear(report);
+  $("busy").hidden = !busy;
+  $("notice").hidden = !notice;
+  $("notice").textContent = notice;
+  $("report").replaceChildren(...renderReport());
+  $("saved").querySelector("div").replaceChildren(...renderSaved());
+  tick();
+}
+
+async function copyText(button, text) {
+  const label = button.dataset.label ??= button.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+  } catch { button.textContent = "Couldn't copy. Select the text instead."; }
+  setTimeout(() => (button.textContent = label), 2500);
+}
+
+function setLight(light) {
+  document.documentElement.classList.toggle("light", light);
+  $("theme").textContent = light ? "Dark mode" : "Sunlight mode";
+  try { localStorage.setItem("obd-light", light ? "1" : ""); } catch { /* only a preference */ }
+}
+
+$("protocol").append(...Object.entries(core.PROTOCOLS).map(([value, label]) => new Option(label, value)));
+$("theme").onclick = () => setLight(!document.documentElement.classList.contains("light"));
+$("connect").onclick = () => start(false);
+$("simulate").onclick = () => start(true);
+$("disconnect").onclick = () => { const s = session; disconnected(""); if (s) closeSession(s); };
+for (const b of document.querySelectorAll("nav button")) b.onclick = () => { tab = b.dataset.tab; render(); };
+$("read").onclick = () => act(readAction);
+$("clear").onclick = () => $("confirm").showModal();
+$("cancel").onclick = () => $("confirm").close();
+$("clear-now").onclick = () => { $("confirm").close(); act(clearAction); };
+$("copy").onclick = () => copyText($("copy"), log.join("\n"));
+let light = "";
+try { light = localStorage.getItem("obd-light"); } catch { /* storage blocked: clearing will refuse, with a reason */ }
+setLight(Boolean(light));
+render();
+</script>
+</body>
+</html>
